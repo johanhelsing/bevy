@@ -74,8 +74,10 @@ fn add_mesh(
                 .unwrap()
         })
     });
+    // `try_insert`: a new sprite may be despawned before the command lands,
+    // by an exclusive system that runs after this one.
     for entity in sprites {
-        commands.entity(entity).insert(Mesh2d(quad.clone()));
+        commands.entity(entity).try_insert(Mesh2d(quad.clone()));
     }
 }
 
@@ -203,7 +205,8 @@ fn add_material(
             || make_sprite_mesh_material(&texture_atlas_layouts, sprite, *anchor),
         );
 
-        commands.entity(entity).insert(MeshMaterial2d(handle));
+        // A changed sprite may be despawned before the command lands.
+        commands.entity(entity).try_insert(MeshMaterial2d(handle));
     }
 }
 
@@ -249,6 +252,43 @@ mod tests {
                 || material.clone(),
             )
         }
+    }
+
+    /// A sprite despawned after `add_mesh` and `add_material` saw it, before
+    /// their commands land: the frame goes on.
+    #[test]
+    fn a_sprite_despawned_before_its_mesh_lands() {
+        use bevy_ecs::{
+            query::With,
+            schedule::{Schedule, ScheduleBuildSettings},
+            world::World,
+        };
+
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<SpriteMeshMaterial>>();
+        world.init_resource::<Assets<TextureAtlasLayout>>();
+        let sprite = world.spawn(Sprite::default()).id();
+
+        fn despawn_sprites(world: &mut World) {
+            let sprites: Vec<Entity> = world
+                .query_filtered::<Entity, With<Sprite>>()
+                .iter(world)
+                .collect();
+            for sprite in sprites {
+                world.despawn(sprite);
+            }
+        }
+        // No sync point: the commands land at the end, after the despawn.
+        let mut schedule = Schedule::default();
+        schedule.set_build_settings(ScheduleBuildSettings {
+            auto_insert_apply_deferred: false,
+            ..Default::default()
+        });
+        schedule.add_systems((add_mesh, add_material, despawn_sprites).chain());
+        schedule.run(&mut world);
+
+        assert!(world.get_entity(sprite).is_err());
     }
 
     #[test]
